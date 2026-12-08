@@ -16,8 +16,8 @@
 // unbounded fit is printed beside it. Everything else is fitted, then put to two tests — leave-one-out over the
 // peers, and walk-forward, trained on the peers listed earliest and read on the ones after them.
 
-import { ageDays, type Protocol, type Snapshot } from './snapshot.ts';
-import { applyFit, medianMiss, quantile, ridgeFit, round, type Fit } from './stats.ts';
+import { ageDays, type Protocol, type Snapshot, productRule } from './snapshot.ts';
+import { applyFit, huberFit, medianMiss, quantile, ridgeFit, round, type Fit } from './stats.ts';
 
 /** One term of the curve: an id a page names, a label, and the value the snapshot gives it. */
 export interface Term {
@@ -84,14 +84,14 @@ const CORE = new Map(TERMS.filter((t) => t.form === 'log-linear').map((t) => [t.
 /** The growth weights the held-out error chooses between, smallest first. */
 export const GROWTH_GRID = [0, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35];
 
-/** One priced peer: a protocol whose record prices it. */
+/** A priced peer: a protocol whose record prices it. */
 export interface Peer {
   protocol: Protocol;
   multiple: number;
   logMultiple: number;
 }
 
-/** The peers the curve is fitted on: every protocol whose record prices it above a positive TVL. */
+/** The peers the curve learns from: every protocol whose record prices it above a positive TVL. */
 export function pricedPeers(snapshot: Snapshot): Peer[] {
   const out: Peer[] = [];
   for (const p of snapshot.protocols) {
@@ -101,18 +101,29 @@ export function pricedPeers(snapshot: Snapshot): Peer[] {
   return out.sort((a, b) => (a.protocol.slug < b.protocol.slug ? -1 : a.protocol.slug > b.protocol.slug ? 1 : 0));
 }
 
+/**
+ * The peers that are genuine protocols: the priced peers that are not a wrapped, staked or bridged product of a
+ * token that already trades. A product's multiple is 1 by construction — its market cap is its own TVL wearing
+ * another name — so it cannot tell the curve what a *new* launch would be worth; whether leaving those peers out
+ * actually reads better is decided out of sample, where both peer sets run the same pipeline.
+ */
+export function genuinePeers(peers: readonly Peer[]): Peer[] {
+  return peers.filter((peer) => productRule(peer.protocol) === null);
+}
+
 /** A design row for one protocol under one set of log-linear terms. */
 function designRow(p: Protocol, asOf: string, terms: readonly Term[]): number[] {
   return [1, ...terms.map((t) => t.value(p, asOf))];
 }
 
-/** The log-linear curve fitted on `peers` with `terms`. */
-function fitOn(peers: readonly Peer[], asOf: string, terms: readonly Term[], ridge = 1e-3): Fit {
-  return ridgeFit(
-    peers.map((peer) => designRow(peer.protocol, asOf, terms)),
-    peers.map((peer) => peer.logMultiple),
-    ridge,
-  );
+/** How the curve is fitted: a robust M-estimator or the least-squares it is weighed against. */
+export type Family = 'huber' | 'ridge';
+
+/** The log-linear curve fitted on `peers` with `terms`, by the family's estimator. */
+function fitOn(peers: readonly Peer[], asOf: string, terms: readonly Term[], family: Family): Fit {
+  const design = peers.map((peer) => designRow(peer.protocol, asOf, terms));
+  const target = peers.map((peer) => peer.logMultiple);
+  return family === 'huber' ? huberFit(design, target) : ridgeFit(design, target, 1e-3);
 }
 
 /** The growth's multiplier for one protocol under weight `w`. */
@@ -123,12 +134,13 @@ export function growthMultiplier(p: Protocol, w: number): number {
 /** The multiplicative miss of one prediction set, as ratios of predicted to actual multiple. */
 const missOf = (ratios: readonly number[]): number => medianMiss(ratios);
 
-/** Leave-one-out over the peers, for the log-linear terms and one growth weight. */
+/** Leave-one-out over the peers, for the log-linear terms, one growth weight and one estimator family. */
 export function leaveOneOut(
   peers: readonly Peer[],
   asOf: string,
   terms: readonly Term[],
   growthWeight: number,
+  family: Family,
 ): { residuals: number[]; miss: number } {
   const residuals: number[] = [];
   for (let i = 0; i < peers.length; i++) {
@@ -137,7 +149,7 @@ export function leaveOneOut(
       residuals.push(0);
       continue;
     }
-    const fit = fitOn(rest, asOf, terms);
+    const fit = fitOn(rest, asOf, terms, family);
     const predicted = applyFit(fit, designRow(peers[i]!.protocol, asOf, terms)) + Math.log(growthMultiplier(peers[i]!.protocol, growthWeight));
     residuals.push(predicted - peers[i]!.logMultiple);
   }
@@ -171,6 +183,7 @@ export function walkForward(
   asOf: string,
   terms: readonly Term[],
   growthWeight: number,
+  family: Family,
 ): Fold[] {
   const ordered = byListing(peers);
   const folds: Fold[] = [];
@@ -179,7 +192,7 @@ export function walkForward(
     const train = ordered.slice(0, at);
     const test = ordered.slice(at);
     if (train.length < terms.length + 4 || test.length < 3) continue;
-    const fit = fitOn(train, asOf, terms);
+    const fit = fitOn(train, asOf, terms, family);
     const residual = (peer: Peer): number =>
       applyFit(fit, designRow(peer.protocol, asOf, terms)) +
       Math.log(growthMultiplier(peer.protocol, growthWeight)) -
@@ -228,6 +241,12 @@ export interface CompsModel {
   growth_weight: number;
   /** What the same peers say when growth is fitted without a bound: reported, never used. */
   growth_unbounded: number;
+  /** The estimator the curve runs on, and the four specifications' held-out scores, so the page can show the choice. */
+  family: Family;
+  peer_set: string;
+  /** True when the curve learns from the genuine-protocol peers only, so the bootstrap resamples the same set. */
+  genuine_peers: boolean;
+  specs: { family: Family; peers: string; n: number; loo_miss: number; wf_miss: number }[];
   loo_miss: number;
   wf_miss: number;
   loo_residuals: number[];
@@ -246,29 +265,48 @@ const meanMiss = (folds: readonly Fold[]): number =>
  * ways are kept so the page can print the table the judge is meant to read.
  */
 export function fitComps(snapshot: Snapshot): CompsModel {
-  const peers = pricedPeers(snapshot);
+  const allPeers = pricedPeers(snapshot);
   const asOf = snapshot.as_of;
   const size = CORE.get('size')!;
   const maturity = CORE.get('maturity')!;
   const chains = CORE.get('chains')!;
 
-  // 1. The growth weight: the smallest weight whose held-out miss is not beaten by a larger one.
-  const grid = GROWTH_GRID.map((w) => ({ w, miss: leaveOneOut(peers, asOf, [size, maturity], w).miss }));
-  let chosen = grid[0]!;
-  for (const point of grid) if (point.miss < chosen.miss - 1e-9) chosen = point;
+  // 1. Both estimator families on both peer sets run the whole pipeline, and the run with the lowest held-out
+  //    miss runs the board. Four candidates, one rule, decided out of sample; the page prints all four.
+  const attempt = (family: Family, peers: readonly Peer[]): { weight: number; loo: number; wf: number } => {
+    const grid = GROWTH_GRID.map((w) => ({ w, miss: leaveOneOut(peers, asOf, [size, maturity], w, family).miss }));
+    let chosen = grid[0]!;
+    for (const point of grid) if (point.miss < chosen.miss - 1e-9) chosen = point;
+    const wf = walkForward(peers, asOf, [size, maturity], chosen.w, family);
+    return { weight: chosen.w, loo: chosen.miss, wf: meanMiss(wf) };
+  };
+  const genuine = genuinePeers(allPeers);
+  const candidates = [
+    { family: 'huber' as Family, peers: allPeers, label: 'every priced peer', run: attempt('huber', allPeers) },
+    { family: 'ridge' as Family, peers: allPeers, label: 'every priced peer', run: attempt('ridge', allPeers) },
+    { family: 'huber' as Family, peers: genuine, label: 'the genuine-protocol peers', run: attempt('huber', genuine) },
+    { family: 'ridge' as Family, peers: genuine, label: 'the genuine-protocol peers', run: attempt('ridge', genuine) },
+  ];
+  let best = candidates[0]!;
+  for (const c of candidates) {
+    if (c.run.loo < best.run.loo - 1e-9 || (Math.abs(c.run.loo - best.run.loo) <= 1e-9 && c.run.wf < best.run.wf)) best = c;
+  }
+  const family = best.family;
+  const peers = best.peers;
+  const chosenWeight = best.run.weight;
 
-  // 2. Whether the chains term earns its place: both tests, with the chosen growth weight.
+  // 2. Whether the chains term earns its place: both tests, with the chosen family and growth weight.
   const coreTerms = [size, maturity];
-  const coreLoo = chosen.miss;
-  const coreWf = meanMiss(walkForward(peers, asOf, coreTerms, chosen.w));
-  const chainsLoo = leaveOneOut(peers, asOf, [size, maturity, chains], chosen.w).miss;
-  const chainsWf = meanMiss(walkForward(peers, asOf, [size, maturity, chains], chosen.w));
+  const coreLoo = best.run.loo;
+  const coreWf = best.run.wf;
+  const chainsLoo = leaveOneOut(peers, asOf, [size, maturity, chains], chosenWeight, family).miss;
+  const chainsWf = meanMiss(walkForward(peers, asOf, [size, maturity, chains], chosenWeight, family));
   const chainsKept = chainsLoo <= coreLoo * 1.02 && chainsWf <= coreWf * 1.02;
 
   const finalCore = chainsKept ? [size, maturity, chains] : coreTerms;
-  const fit = fitOn(peers, asOf, finalCore);
-  const loo = leaveOneOut(peers, asOf, finalCore, chosen.w);
-  const walk = walkForward(peers, asOf, finalCore, chosen.w);
+  const fit = fitOn(peers, asOf, finalCore, family);
+  const loo = leaveOneOut(peers, asOf, finalCore, chosenWeight, family);
+  const walk = walkForward(peers, asOf, finalCore, chosenWeight, family);
   const withCore = { loo: loo.miss, wf: meanMiss(walk) };
 
   // 3. Each log-linear term's marginal effect: the same two tests with it removed.
@@ -276,13 +314,13 @@ export function fitComps(snapshot: Snapshot): CompsModel {
     const without = finalCore.filter((t) => t.id !== term.id);
     if (without.length === 0) return { loo: Number.NaN, wf: Number.NaN };
     return {
-      loo: leaveOneOut(peers, asOf, without, chosen.w).miss,
-      wf: meanMiss(walkForward(peers, asOf, without, chosen.w)),
+      loo: leaveOneOut(peers, asOf, without, chosenWeight, family).miss,
+      wf: meanMiss(walkForward(peers, asOf, without, chosenWeight, family)),
     };
   };
 
   // 4. What an unbounded growth coefficient would be, on the same peers.
-  const unbounded = fitOn(peers, asOf, [...finalCore, { ...GROWTH, form: 'log-linear' as const }]);
+  const unbounded = fitOn(peers, asOf, [...finalCore, { ...GROWTH, form: 'log-linear' as const }], family);
   const unboundedBeta = round(unbounded.beta[finalCore.length + 1] ?? 0, 3);
 
   const evidence: TermEvidence[] = TERMS.map((term) => {
@@ -296,15 +334,15 @@ export function fitComps(snapshot: Snapshot): CompsModel {
         required: term.required,
         kept: true,
         beta: null,
-        weight: round(chosen.w, 2),
+        weight: round(chosenWeight, 2),
         loo_with: round(withCore.loo, 3),
         loo_without: round(without.miss, 3),
         wf_with: round(withCore.wf, 3),
-        wf_without: round(meanMiss(walkForward(peers, asOf, finalCore, 0)), 3),
+        wf_without: round(meanMiss(walkForward(peers, asOf, finalCore, 0, family)), 3),
         verdict:
-          chosen.w === 0
+          chosenWeight === 0
             ? 'tested, not kept: no weight beats leaving growth out on the held-out peers'
-            : `kept as a bounded nudge, weight ${round(chosen.w, 2)} fitted on held-out error (unbounded fit wants ${unboundedBeta})`,
+            : `kept as a bounded nudge, weight ${round(chosenWeight, 2)} fitted on held-out error (unbounded fit wants ${unboundedBeta})`,
       };
     }
     const kept = term.id === 'chains' ? chainsKept : true;
@@ -359,8 +397,18 @@ export function fitComps(snapshot: Snapshot): CompsModel {
     kept: TERMS.filter((t) => evidence.some((e) => e.id === t.id && e.kept)),
     core: finalCore,
     beta: fit.beta,
-    growth_weight: round(chosen.w, 2),
+    growth_weight: round(chosenWeight, 2),
     growth_unbounded: unboundedBeta,
+    family,
+    peer_set: best.label,
+    genuine_peers: best.peers === genuine,
+    specs: candidates.map((c) => ({
+      family: c.family,
+      peers: c.label,
+      n: c.peers.length,
+      loo_miss: round(c.run.loo, 3),
+      wf_miss: round(c.run.wf, 3),
+    })),
     loo_miss: round(withCore.loo, 3),
     wf_miss: round(withCore.wf, 3),
     loo_residuals: loo.residuals,
@@ -414,4 +462,56 @@ export function nearestPeers(peers: readonly Peer[], p: Protocol, take = 5): Pee
     return size + sameCategory;
   };
   return [...peers].sort((a, b) => distance(a) - distance(b) || (a.protocol.slug < b.protocol.slug ? -1 : 1)).slice(0, take);
+}
+
+/**
+ * Rank ranges by the peer bootstrap: resample the priced peers with replacement, refit the curve, re-read every
+ * protocol's implied value and rank, `rounds` times, and report each protocol's P10, median and P90 rank.
+ *
+ * The resampler is a fixed-seed linear congruential generator, so two runs draw the same resamples and write the
+ * same bytes; nothing here reads a clock or Math.random.
+ */
+export function bootstrapRanks(
+  peers: readonly Peer[],
+  asOf: string,
+  terms: readonly Term[],
+  family: Family,
+  growthWeight: number,
+  protocols: readonly Protocol[],
+  rounds = 200,
+): Map<string, { p10: number; p50: number; p90: number }> {
+  const tally = new Map<string, number[]>(protocols.map((p) => [p.slug, []]));
+  if (peers.length < terms.length + 2 || protocols.length === 0) return tally as Map<string, never>;
+  const designs = new Map(protocols.map((p) => [p.slug, designRow(p, asOf, terms)]));
+  const growth = new Map(protocols.map((p) => [p.slug, Math.log(growthMultiplier(p, growthWeight))]));
+  let seed = 123456789;
+  const nextRand = (): number => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 2 ** 32;
+  };
+  for (let round = 0; round < rounds; round++) {
+    const resample: Peer[] = [];
+    for (let i = 0; i < peers.length; i++) resample.push(peers[Math.floor(nextRand() * peers.length)]!);
+    let fit: Fit;
+    try {
+      fit = fitOn(resample, asOf, terms, family);
+    } catch {
+      continue;
+    }
+    const values = protocols.map((p) => ({
+      slug: p.slug,
+      usd: p.tvl_usd * Math.exp(applyFit(fit, designs.get(p.slug)!) + growth.get(p.slug)!),
+    }));
+    values.sort((a, b) => b.usd - a.usd || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
+    values.forEach((v, at) => tally.get(v.slug)?.push(at + 1));
+  }
+  const out = new Map<string, { p10: number; p50: number; p90: number }>();
+  for (const [slug, ranks] of tally) {
+    if (ranks.length === 0) {
+      out.set(slug, { p10: 0, p50: 0, p90: 0 });
+      continue;
+    }
+    out.set(slug, { p10: quantile(ranks, 0.1), p50: quantile(ranks, 0.5), p90: quantile(ranks, 0.9) });
+  }
+  return out;
 }

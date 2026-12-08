@@ -1,5 +1,5 @@
-// Small numerical kit: quantiles, a ridge least-squares fit, and the scoring helpers the evidence tables use.
-// No dependency, no randomness, no clock: two runs of the program compute the same bytes.
+// Small numerical kit: quantiles, a ridge least-squares fit, a Huber robust fit, AUC, and the scoring helpers
+// the evidence tables use. No dependency, no randomness, no clock: two runs of the program compute the same bytes.
 
 /** `values` sorted ascending, as a new array (the input is left alone). */
 export function sorted(values: readonly number[]): number[] {
@@ -111,6 +111,76 @@ export function insideShare(inside: readonly boolean[]): number {
 export function round(value: number, places: number): number {
   const f = 10 ** places;
   return Math.round(value * f) / f;
+}
+
+/**
+ * Huber's M-estimator, by iteratively reweighted least squares over the same normal equations the ridge fit uses.
+ *
+ * A priced peer whose market cap is an outlier (a memecoin multiple, a listing week spike) drags a least-squares
+ * curve off the middle of the field; a robust loss lets the middle speak and the tail not. The weights follow the
+ * classical rule: delta = 1.345 × the residuals' MAD scale (1.4826 × the median absolute deviation from the
+ * median), quadratic inside it, linear outside. The iteration starts from the ridge fit and stops when the
+ * coefficients stop moving; 24 passes are the cap, which the field of 128 peers never reaches.
+ *
+ * No randomness, no clock: the same design and target always give the same beta, run to run.
+ */
+export function huberFit(design: readonly (readonly number[])[], y: readonly number[], ridge = 1e-3): Fit {
+  let fit = ridgeFit(design, y, ridge);
+  const rows = design.length;
+  for (let pass = 0; pass < 24; pass++) {
+    const residuals = design.map((x, i) => y[i]! - applyFit(fit, x));
+    const mid = median(residuals);
+    const mad = median(residuals.map((r) => Math.abs(r - mid)));
+    const scale = 1.4826 * mad;
+    if (!Number.isFinite(scale) || scale < 1e-9) break;
+    const delta = 1.345 * scale;
+    const weights = residuals.map((r) => {
+      const a = Math.abs(r);
+      return a <= delta ? 1 : delta / Math.max(a, 1e-12);
+    });
+    const cols = design[0]!.length;
+    const xtx: number[][] = Array.from({ length: cols }, () => new Array<number>(cols).fill(0));
+    const xty: number[] = new Array<number>(cols).fill(0);
+    for (let r = 0; r < rows; r++) {
+      const x = design[r]!;
+      const w = weights[r]!;
+      for (let i = 0; i < cols; i++) {
+        xty[i]! += w * x[i]! * y[r]!;
+        for (let j = 0; j < cols; j++) xtx[i]![j]! += w * x[i]! * x[j]!;
+      }
+    }
+    for (let i = 1; i < cols; i++) xtx[i]![i]! += ridge;
+    const next = { beta: solve(xtx, xty) };
+    const move = Math.max(...next.beta.map((b, i) => Math.abs(b - fit.beta[i] ?? 0)));
+    fit = next;
+    if (move < 1e-10) break;
+  }
+  return fit;
+}
+
+/**
+ * The area under the ROC curve, by the Mann–Whitney count: the share of (token, no-token) pairs the model ranks
+ * the right way, half credit for a tie. 0.5 is a coin flip, 1.0 a perfect ordering.
+ */
+export function auc(scores: readonly number[], labels: readonly boolean[]): number {
+  if (scores.length !== labels.length || scores.length === 0) return Number.NaN;
+  const positives: number[] = [];
+  const negatives: number[] = [];
+  for (let i = 0; i < scores.length; i++) (labels[i] ? positives : negatives).push(scores[i]!);
+  if (positives.length === 0 || negatives.length === 0) return Number.NaN;
+  const neg = sorted(negatives);
+  let wins = 0;
+  for (const s of positives) {
+    let below = 0;
+    let at = 0;
+    for (const n of neg) {
+      if (n < s) below += 1;
+      else if (n === s) at += 1;
+      else break;
+    }
+    wins += below + at / 2;
+  }
+  return wins / (positives.length * negatives.length);
 }
 
 /** `n` as a whole number of dollars, never negative, never above the gate's ceiling. */

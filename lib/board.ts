@@ -8,7 +8,9 @@
 import { ageDays, type Protocol, type Snapshot, productRule, recordsNoToken } from './snapshot.ts';
 import {
   GROWTH,
+  bootstrapRanks,
   fitComps,
+  genuinePeers,
   growthMultiplier,
   nearestPeers,
   pricedPeers,
@@ -63,6 +65,10 @@ export interface RadarRow {
   p75_usd: number;
   p10_usd: number;
   p90_usd: number;
+  /** The rank's P10–P90 band from the peer bootstrap: where the row sits when the peers are resampled. */
+  rank_p10: number;
+  rank_p50: number;
+  rank_p90: number;
   multiple: number;
   intercept_multiplier: number;
   terms: TermShare[];
@@ -93,6 +99,8 @@ export interface BoardRow {
   listed_at: string | null;
   token_odds: number;
   implied_range_usd: { p10: number; p25: number; p75: number; p90: number };
+  /** The rank's bootstrap band, P10 to P90 over 200 peer resamples. */
+  rank_range: { p10: number; p50: number; p90: number };
   verdict: Verdict;
   net_usd: number;
   usd_per_hour: number;
@@ -161,6 +169,11 @@ export function buildBoard(
   );
 
   const watchlist = new Set(snapshot.watchlist);
+  // The rank's own band: refit the curve on 200 peer resamples and re-rank, so a row carries where it sits
+  // when the peers it was fitted on are redrawn, not just where it sits once. The resampled set is the one the
+  // curve itself learned from.
+  const fitPeers = comps.genuine_peers ? genuinePeers(peers) : peers;
+  const ranks = bootstrapRanks(fitPeers, asOf, comps.core, comps.family, comps.growth_weight, scored.map((s) => s.p));
   const rows: RadarRow[] = scored.map((s, i) => {
     const terms: TermShare[] = comps.core.map((term, at) => {
       const beta = comps.beta[at + 1] ?? 0;
@@ -206,6 +219,9 @@ export function buildBoard(
       p75_usd: s.valuation.p75_usd,
       p10_usd: s.valuation.p10_usd,
       p90_usd: s.valuation.p90_usd,
+      rank_p10: Math.round(ranks.get(s.p.slug)?.p10 ?? 0),
+      rank_p50: Math.round(ranks.get(s.p.slug)?.p50 ?? i + 1),
+      rank_p90: Math.round(ranks.get(s.p.slug)?.p90 ?? 0),
       multiple: round(s.valuation.multiple, 3),
       intercept_multiplier: round(Math.exp(comps.intercept), 4),
       terms,
@@ -236,6 +252,7 @@ export function buildBoard(
     listed_at: r.listed_at,
     token_odds: r.odds_pct / 100,
     implied_range_usd: { p10: r.p10_usd, p25: r.p25_usd, p75: r.p75_usd, p90: r.p90_usd },
+    rank_range: { p10: r.rank_p10, p50: r.rank_p50, p90: r.rank_p90 },
     verdict: r.verdict,
     net_usd: r.net_usd,
     usd_per_hour: r.usd_per_hour,

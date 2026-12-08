@@ -6,6 +6,7 @@
 import type { Snapshot } from './snapshot.ts';
 import { recordsToken } from './snapshot.ts';
 import type { CompsModel } from './comps.ts';
+import { genuinePeers, pricedPeers } from './comps.ts';
 import type { OddsModel } from './odds.ts';
 import { type BoardRow, type RadarRow, type Verdict, verdictMix } from './board.ts';
 import { TBILL_RATE, HOURLY_BAR, FARMER_SHARE, CROWD_PER_TVL, CROWD_FLOOR_USD } from './farm.ts';
@@ -52,6 +53,7 @@ export interface RadarDocument {
     categories: EvidenceRow[];
     calibration: EvidenceRow[];
     baselines: EvidenceRow[];
+    specs: EvidenceRow[];
   };
   model: {
     kept: string[];
@@ -62,6 +64,15 @@ export interface RadarDocument {
     brier: number;
     brier_floor: number;
     base_rate: number;
+    auc: number;
+    auc_band_only: number;
+    auc_category_only: number;
+    blend: string;
+    family: string;
+    peer_set: string;
+    growth_weight: number;
+    growth_unbounded: number;
+    bootstrap_rounds: number;
     tbill_rate: number;
     hourly_bar: number;
     farmer_share: number;
@@ -70,6 +81,17 @@ export interface RadarDocument {
   };
   mix: Record<string, number>;
   rows: RadarRow[];
+  /** The peers the curve was fitted on and the coefficients, so the page can draw the peers and the curve. */
+  curve: {
+    family: string;
+    peer_set: string;
+    peers_n: number;
+    intercept_multiplier: number;
+    beta: Record<string, number>;
+    growth_weight: number;
+    kept_chains: boolean;
+    points: { name: string; slug: string; tvl_usd: number; multiple: number }[];
+  };
   live: { name: string; slug: string; symbol: string | null; category: string | null; tvl_usd: number; mcap_usd: number; change_7d: number | null }[];
 }
 
@@ -127,7 +149,7 @@ export function buildDocument(
       id: 'brier',
       label: 'token odds, Brier',
       value: `${round(odds.brier, 3)}`,
-      note: `leave-one-out; a constant base rate scores ${round(odds.brier_floor, 3)}`,
+      note: `leave-one-out; a constant base rate scores ${round(odds.brier_floor, 3)} · AUC ${odds.auc.toFixed(2)} (0.50 is a coin flip)`,
     },
     {
       id: 'terms',
@@ -197,7 +219,7 @@ export function buildDocument(
       a: 'this curve',
       b: `×${comps.loo_miss} leave-one-out`,
       c: `×${round(wfMiss, 3)} walk-forward`,
-      d: `${kept} of ${comps.terms.length} terms kept`,
+      d: `${comps.family} fit · ${kept} of ${comps.terms.length} terms kept`,
       flag: 'what the board runs',
     },
     {
@@ -216,6 +238,19 @@ export function buildDocument(
     },
   ];
 
+  const specs: EvidenceRow[] = comps.specs.map((s) => ({
+    a: `${s.family === 'huber' ? 'Huber' : 'least squares'} · ${s.peers}`,
+    b: `${s.n} peers`,
+    c: `×${s.loo_miss} leave-one-out`,
+    d: `×${s.wf_miss} walk-forward`,
+    flag:
+      s.family === comps.family && s.peers === comps.peer_set
+        ? 'kept: runs the board'
+        : s.loo_miss <= (comps.specs.find((x) => x.family === comps.family && x.peers === comps.peer_set)?.loo_miss ?? 0) * 1.1
+          ? 'close'
+          : 'not kept',
+  }));
+
   return {
     meta: {
       competition: 'token-radar-01',
@@ -226,12 +261,12 @@ export function buildDocument(
       watchlist: snapshot.watchlist.length,
       board: board.length,
       early,
-      model_version: 'launch-radar-skeleton-0',
+      model_version: 'launch-radar-huber-1',
       built_for: 'make.fun token-radar-01: what a pre-token protocol is worth if its record stays as it is, and what to do about it',
     },
     kpis,
     accounting,
-    evidence: { terms, walk: walkRows, bands, categories, calibration, baselines },
+    evidence: { terms, walk: walkRows, bands, categories, calibration, baselines, specs },
     model: {
       kept: comps.kept.map((t) => t.label),
       intercept_multiplier: round(Math.exp(comps.intercept), 4),
@@ -243,6 +278,13 @@ export function buildDocument(
       brier: odds.brier,
       brier_floor: odds.brier_floor,
       base_rate: odds.base_rate,
+      auc: odds.auc,
+      auc_band_only: odds.auc_band_only,
+      auc_category_only: odds.auc_category_only,
+      blend: odds.blend,
+      family: comps.family,
+      peer_set: comps.peer_set,
+      bootstrap_rounds: 200,
       tbill_rate: TBILL_RATE,
       hourly_bar: HOURLY_BAR,
       farmer_share: FARMER_SHARE,
@@ -251,6 +293,30 @@ export function buildDocument(
     },
     mix: { FARM: mix.FARM, MARGINAL: mix.MARGINAL, SKIP: mix.SKIP },
     rows: rows as RadarRow[],
+    curve: (() => {
+      const peers = comps.genuine_peers ? genuinePeers(pricedPeers(snapshot)) : pricedPeers(snapshot);
+      const beta: Record<string, number> = {};
+      comps.core.forEach((term, at) => {
+        beta[term.id] = round(comps.beta[at + 1] ?? 0, 4);
+      });
+      return {
+        family: comps.family,
+        peer_set: comps.peer_set,
+        peers_n: peers.length,
+        intercept_multiplier: round(Math.exp(comps.intercept), 4),
+        beta,
+        growth_weight: comps.growth_weight,
+        kept_chains: comps.core.some((t) => t.id === 'chains'),
+        points: peers
+          .map((peer) => ({
+            name: peer.protocol.name,
+            slug: peer.protocol.slug,
+            tvl_usd: peer.protocol.tvl_usd,
+            multiple: round(peer.multiple, 4),
+          }))
+          .sort((a, b) => a.tvl_usd - b.tvl_usd || (a.slug < b.slug ? -1 : 1)),
+      };
+    })(),
     live: liveSet(snapshot),
   };
 }

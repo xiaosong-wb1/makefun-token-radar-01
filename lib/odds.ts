@@ -9,7 +9,7 @@
 // protocol on the watchlist may still carry a token its DefiLlama record does not show.
 
 import { type Protocol, type Snapshot, recordsToken } from './snapshot.ts';
-import { round } from './stats.ts';
+import { auc, round } from './stats.ts';
 
 /** A size band: the lower edge in dollars (inclusive) and the name the page prints. */
 export interface Band {
@@ -64,11 +64,26 @@ export interface CalibrationRow {
   n: number;
 }
 
+/** How the band rate and the category rate meet: a plain average or a logit-domain one. */
+export type Blend = 'arithmetic' | 'logit';
+
+/** Two shrunk rates, met by the record's blend: `logit` averages the odds' own scale, `arithmetic` the rates. */
+function blendOf(bandRate: number, catRate: number, blend: Blend): number {
+  const p = Math.min(0.97, Math.max(0.03, blend === 'logit' ? (bandRate * catRate) / (bandRate * catRate + (1 - bandRate) * (1 - catRate)) : 0.5 * bandRate + 0.5 * catRate));
+  return p;
+}
+
 /** The whole odds model: its rates, its Brier score and what the page prints. */
 export interface OddsModel {
   base_rate: number;
   brier: number;
   brier_floor: number;
+  /** Leave-one-out AUC, what a constant scores (0.5), and how the two rates were met. */
+  auc: number;
+  auc_band_only: number;
+  auc_category_only: number;
+  blend: Blend;
+  blends: { blend: Blend; brier: number; auc: number }[];
   by_band: { id: string; label: string; n: number; k: number; rate: number }[];
   by_category: { category: string; n: number; k: number; rate: number }[];
   calibration: CalibrationRow[];
@@ -80,7 +95,7 @@ export function oddsOf(model: OddsModel, p: Protocol): number {
   const category = p.category === null ? null : model.by_category.find((c) => c.category === p.category);
   const bandRate = band === undefined ? model.base_rate : band.rate;
   const catRate = category === undefined || category === null ? model.base_rate : category.rate;
-  return Math.min(0.97, Math.max(0.03, 0.5 * bandRate + 0.5 * catRate));
+  return blendOf(bandRate, catRate, model.blend);
 }
 
 /**
@@ -104,10 +119,15 @@ export function fitOdds(snapshot: Snapshot): OddsModel {
   const rateFor = (counts: Map<string, Counts>, key: string | null, base_: number): number =>
     key === null ? base_ : shrink(counts.get(key), base_);
 
-  // Leave-one-out: subtract the protocol from its own two groups, then predict it and score the miss.
-  let brier = 0;
-  let floor = 0;
-  const buckets = new Map<string, { n: number; sum: number; hits: number }>();
+  // Leave-one-out: subtract the protocol from its own two groups, then predict it and score the miss. Both
+  // blends are scored on the same leave-one-out predictions and the better one runs the board; the scores of
+  // both, and each half of the model alone, are kept so the page can show the choice.
+  interface Scored {
+    band: number;
+    cat: number;
+    label: boolean;
+  }
+  const scored: Scored[] = [];
   for (const p of all) {
     const band = bandOf(p.tvl_usd).id;
     const b = { ...(bandCounts.get(band) ?? { n: 0, k: 0 }) };
@@ -122,9 +142,26 @@ export function fitOdds(snapshot: Snapshot): OddsModel {
     const baseWithout = (token - (has ? 1 : 0)) / Math.max(1, all.length - 1);
     const bandRate = shrink(b, baseWithout);
     const catRate = c === null ? baseWithout : shrink(c, baseWithout);
-    const predicted = Math.min(0.97, Math.max(0.03, 0.5 * bandRate + 0.5 * catRate));
-    const actual = has ? 1 : 0;
-    brier += (predicted - actual) ** 2;
+    scored.push({ band: bandRate, cat: catRate, label: has });
+  }
+  const blended = (blend: Blend): number[] => scored.map((s) => blendOf(s.band, s.cat, blend));
+  const brierOf = (predictions: readonly number[]): number =>
+    predictions.reduce((n, predicted, i) => n + (predicted - (scored[i]!.label ? 1 : 0)) ** 2, 0) / Math.max(1, all.length);
+  const both = ([['arithmetic'], ['logit']] as const).map(([blend]) => {
+    const predictions = blended(blend);
+    return { blend, brier: brierOf(predictions), auc: auc(predictions, scored.map((s) => s.label)) };
+  });
+  const chosen = both[0]!.brier <= both[1]!.brier ? both[0]! : both[1]!;
+  const predictions = blended(chosen.blend);
+  const brier = chosen.brier;
+
+  let floor = 0;
+  const buckets = new Map<string, { n: number; sum: number; hits: number }>();
+  for (let i = 0; i < all.length; i++) {
+    const p = all[i]!;
+    const predicted = predictions[i]!;
+    const actual = scored[i]!.label ? 1 : 0;
+    const baseWithout = (token - (scored[i]!.label ? 1 : 0)) / Math.max(1, all.length - 1);
     floor += (baseWithout - actual) ** 2;
     const bucket = `${Math.min(9, Math.floor(predicted * 10) * 1) / 10}–${Math.min(10, Math.floor(predicted * 10) / 10 + 0.1)}`;
     const at = buckets.get(bucket) ?? { n: 0, sum: 0, hits: 0 };
@@ -133,11 +170,18 @@ export function fitOdds(snapshot: Snapshot): OddsModel {
     at.hits += actual;
     buckets.set(bucket, at);
   }
+  const bandOnly = scored.map((s) => blendOf(s.band, s.band, 'arithmetic'));
+  const categoryOnly = scored.map((s) => blendOf(s.cat, s.cat, 'arithmetic'));
 
   return {
     base_rate: round(base, 4),
-    brier: round(brier / Math.max(1, all.length), 4),
+    brier: round(brier, 4),
     brier_floor: round(floor / Math.max(1, all.length), 4),
+    auc: round(chosen.auc, 4),
+    auc_band_only: round(auc(bandOnly, scored.map((s) => s.label)), 4),
+    auc_category_only: round(auc(categoryOnly, scored.map((s) => s.label)), 4),
+    blend: chosen.blend,
+    blends: both.map((b) => ({ blend: b.blend, brier: round(b.brier, 4), auc: round(b.auc, 4) })),
     by_band: BANDS.map((band) => {
       const c = bandCounts.get(band.id) ?? { n: 0, k: 0 };
       return { id: band.id, label: band.label, n: c.n, k: c.k, rate: round(shrink(c, base), 4) };
