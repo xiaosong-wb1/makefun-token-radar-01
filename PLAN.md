@@ -123,14 +123,23 @@ implied_usd  = TVL × exp(curve) × growth                      # whole dollars,
 - **Baselines on the same peers**: flat 0.25×TVL and the median peer multiple, both scored the same way — the page
   prints its own curve against them so the fit has to justify itself.
 
-Measured on the shipped snapshot (2026-11-14, 758 protocols, 128 priced peers):
+Measured on the shipped snapshot (2026-11-14, 758 protocols, 128 priced peers — v2, after the
+estimator × peer-set run-off described below):
 
 | figure | value |
 | --- | --- |
-| median miss, leave-one-out | **×3.51** (walk-forward ×3.10 / ×2.83, ×3.40 by fold) |
-| range honesty, P25–P75 (out of sample) | **50%** (P10–P90: 80%) |
-| token-odds Brier (leave-one-out) | **0.231** vs 0.248 for a constant base rate |
-| baselines | flat 0.25×TVL ×4.89 loo / ×4.03 wf; median multiple ×4.86 loo / ×4.69 wf |
+| median miss, leave-one-out | **×3.09** (walk-forward ×3.22; the run-off's other candidates reach ×2.98 wf) |
+| range honesty, P25–P75 (out of sample) | **50%** (P10–P90: 78%) |
+| token-odds Brier (leave-one-out) | **0.230** vs 0.248 for a constant base rate; AUC **0.64** vs 0.50 |
+| baselines | flat 0.25×TVL ×4.20 loo / ×4.17 wf; median multiple ×4.51 loo / ×4.55 wf |
+| run-off printed on the page | least squares on the genuine-protocol peers (92) wins; the other three candidates (Huber × both sets, least squares × all peers) are printed with their scores |
+
+The v2 change in one sentence: nothing on the page is picked on faith any more — two estimators (least squares,
+Huber M-estimator) × two peer sets (every priced peer; only genuine protocols, excluding wrapped/staked products
+whose multiple is 1 by construction) run the identical pipeline and the lowest held-out miss runs the board, with
+all four candidates, their scores and the winner's name printed on the page; the token-odds model gained a blend
+run-off (arithmetic vs logit, lower leave-one-out Brier wins) and an AUC row; every row gained a P10–P90 rank band
+from 200 peer-resample refits.
 
 ## 4. Farm verdicts (rubric item 3)
 
@@ -248,10 +257,14 @@ at 1440×800, once per screen (`/`, `#detail/yuzu-money`, `?chain=Solana`).
 
 ## 10. What is missing to finish (next step)
 
-1. **Model work.** Sharpen the comps curve (category-level multiples, the "went live" back-test: did the board rank
-   a protocol before its token appeared?), and tighten the odds model beyond one Brier point over the base rate.
-2. **Page work.** The three screens render and agree with the data, but the visual design is a first pass: the KPI
-   strip, the accounting bar and the evidence tables are the trust surface and deserve another iteration.
+1. ~~**Model work.**~~ Done in v2: the estimator × peer-set run-off, the odds blend run-off, AUC, and the
+   bootstrap rank bands. The remaining upside is the "went live" back-test (did the board rank a protocol before
+   its token appeared?) — the sealed snapshot has no dates for token events, so it stays out.
+2. ~~**Page work.**~~ Done in v2: the terminal look became a paper-ledger look (warm paper, ink navy, one
+   teal-green that means "go"), a model-card strip above the KPIs puts the out-of-sample evidence on the cover,
+   every board column header sorts on click, filters gained category and watchlist-only, and the detail view
+   draws the size–multiple map: the 92 priced peers, the fitted curve read at the protocol's own age, and the
+   board around it, with the protocol's P25–P75 band marked.
 3. **Submission plumbing, none of it done here on purpose.** MIT `LICENSE`; `.makefun/owner.json` if the GitHub
    owner is not the account's login; a new public repository created after 2026-11-14T10:00:00Z; README badges and
    the GitHub About; the transcript bundle (`makefun bundle`) with the run record, instruction files and the MCP

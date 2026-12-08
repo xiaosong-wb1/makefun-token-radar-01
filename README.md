@@ -20,9 +20,9 @@ verdict (FARM / MARGINAL / SKIP) net of fees and a T-bill benchmark.
 ```
 main.ts                     snapshot → board.json + data.js + dashboard/ + screenshots/ + dossier.json
 lib/snapshot.ts             sealed snapshot reader + strict validation
-lib/stats.ts                quantiles, OLS (ridge), Gaussian elimination
-lib/comps.ts                comps/value model: fit, leave-one-out, walk-forward, term ablation
-lib/odds.ts                 token-odds model: shrunk base rates, leave-one-out Brier
+lib/stats.ts                quantiles, ridge least squares, Huber M-estimator (IRLS), AUC
+lib/comps.ts                comps/value model: two estimators × two peer sets run off, leave-one-out, walk-forward, bootstrap rank bands
+lib/odds.ts                 token-odds model: shrunk band/category rates, blend run-off, leave-one-out Brier and AUC
 lib/farm.ts                 farm economics: deposit, fees, hours, T-bill benchmark, verdict, steps
 lib/accounting.ts           758 protocols in exactly one bucket each
 lib/board.ts                row selection, ranking, implied values, ranges
@@ -87,11 +87,18 @@ Two runs write the same bytes: nothing reads a clock, a random number or a hash 
 
 ## How the number is made
 
-For every protocol: `implied_usd = TVL × exp(curve) × growth`, where the curve is fitted on the protocols that already
-trade (`ln(mcap/TVL)` against size and time-without-token), and growth is a bounded nudge whose weight is chosen by
-held-out error. Every term faces leave-one-out and walk-forward tests; a term that fails both is reported as *tested,
-not kept* rather than used. Ranges (P25–P75, P10–P90) come from the out-of-sample residuals, never a bare point
-estimate. See `PLAN.md` for the full model and the reasoning.
+For every protocol: `implied_usd = TVL × exp(curve) × growth`, where the curve is fitted on protocols that already
+trade (`ln(mcap/TVL)` against size and time-without-token) and growth is a bounded nudge whose weight is chosen by
+held-out error. Nothing on the page is chosen on faith — both estimator families (least squares and a Huber
+M-estimator) × both peer sets (every priced peer, or only the genuine protocols, excluding wrapped and staked
+products whose multiple is 1 by construction) run the same pipeline, and the specification with the lowest
+held-out miss runs the board; all four candidates are printed on the page with their scores.
+
+Every term faces leave-one-out and walk-forward tests; a term that fails both is reported as *tested, not kept*
+rather than used. Ranges (P25–P75, P10–P90 on value; P10–P90 on rank, from 200 peer-resample refits) come from
+out-of-sample error, never a bare point estimate. Token odds are shrunk band-and-category rates, met by whichever
+blend (arithmetic or logit) scores the lower leave-one-out Brier; the odds model also reports AUC against a
+0.50 coin-flip line. See `PLAN.md` for the full model and the reasoning.
 
 ## License
 
