@@ -2,8 +2,9 @@
 //
 // The watchlist is the floor, never the ceiling. Every slug on it is ranked, whatever the model thinks of it,
 // because coverage is a gate row and a radar that drops the protocols the house named is not the radar asked
-// for. Below it the board adds the early rows — pre-token protocols under the watchlist's floor, by TVL — which
-// is the part of the job the owner actually asked for: finding a launch before it is obvious.
+// for. Beside it the board ranks every other pre-token protocol the house's own rule leaves in — the whole
+// pre-token field, not just the ones above a size line — which is the part of the job the owner actually asked
+// for: finding a launch before it is obvious, wherever in the field it sits.
 
 import { ageDays, type Protocol, type Snapshot, productRule, recordsNoToken } from './snapshot.ts';
 import {
@@ -21,9 +22,6 @@ import {
 import { fitOdds, oddsOf, type OddsModel } from './odds.ts';
 import { farmPlan, stepText, type FarmPlan, type Verdict } from './farm.ts';
 import { round } from './stats.ts';
-
-/** How many pre-token protocols below the watchlist's floor the early radar carries, by TVL. */
-export const EARLY_ROWS = 170;
 
 /** The smallest board the gate takes, and the largest. */
 export const MIN_ROWS = 100;
@@ -108,7 +106,11 @@ export interface BoardRow {
   on_watchlist: boolean;
 }
 
-/** The protocols the board ranks: the whole watchlist, then the early pre-token ones under the floor. */
+/**
+ * The protocols the board ranks: the whole watchlist, then every other pre-token protocol the house's own rule
+ * leaves in. There is no size cut: a radar that ranks 197 of the 197 pre-token protocols the rule allows, and
+ * accounts for the other 561 by name, covers the field the owner asked it to watch, early rows included.
+ */
 export function selectProtocols(snapshot: Snapshot): Protocol[] {
   const bySlug = new Map(snapshot.protocols.map((p) => [p.slug, p]));
   const chosen = new Map<string, Protocol>();
@@ -116,26 +118,10 @@ export function selectProtocols(snapshot: Snapshot): Protocol[] {
     const p = bySlug.get(slug);
     if (p !== undefined) chosen.set(slug, p);
   }
-  const early = snapshot.protocols
-    .filter(
-      (p) =>
-        !chosen.has(p.slug) &&
-        recordsNoToken(p) &&
-        productRule(p) === null &&
-        p.tvl_usd < snapshot.floor_usd,
-    )
-    .sort((a, b) => b.tvl_usd - a.tvl_usd || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0))
-    .slice(0, EARLY_ROWS);
-  for (const p of early) chosen.set(p.slug, p);
-  // The gate takes no board under 100 rows: past the early rows, keep filling from the next largest pre-token
-  // protocols the rule allows, so the board never depends on the watchlist's size alone.
-  if (chosen.size < MIN_ROWS) {
-    for (const p of snapshot.protocols) {
-      if (chosen.size >= MIN_ROWS) break;
-      if (chosen.has(p.slug) || !recordsNoToken(p) || productRule(p) !== null) continue;
-      chosen.set(p.slug, p);
-    }
-  }
+  const rest = snapshot.protocols
+    .filter((p) => !chosen.has(p.slug) && recordsNoToken(p) && productRule(p) === null)
+    .sort((a, b) => b.tvl_usd - a.tvl_usd || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
+  for (const p of rest) chosen.set(p.slug, p);
   return [...chosen.values()];
 }
 

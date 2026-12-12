@@ -70,8 +70,8 @@ export function accountFor(snapshot: Snapshot, ranked: ReadonlySet<string>): Acc
     },
     {
       id: 'cut',
-      label: 'pre-token, below the board’s cut',
-      why: 'records no token and passes the rule, but sits under the size the board carries: the radar names it, it does not rank it',
+      label: 'pre-token, not ranked',
+      why: 'records no token and passes the rule, but the board did not rank it: the radar names it, it does not rank it (the board ranks every protocol the rule allows, so this bucket is empty on this snapshot)',
       slugs: cut,
     },
   ];
@@ -92,5 +92,5 @@ export function whyNotRanked(p: Protocol, ranked: ReadonlySet<string>): string |
   if (recordsToken(p)) return `its record already carries a token (${p.symbol ?? p.gecko_id ?? 'priced'}), so the market values it`;
   const rule = productRule(p);
   if (rule !== null) return `a product of a token that already trades: ${rule}`;
-  return 'pre-token and covered by the radar, but under the size the board ranks';
+  return 'pre-token and covered by the radar, but the board did not rank it';
 }

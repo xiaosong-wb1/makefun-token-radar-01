@@ -54,6 +54,10 @@ export interface RadarDocument {
     calibration: EvidenceRow[];
     baselines: EvidenceRow[];
     specs: EvidenceRow[];
+    /** The odds run-off: every candidate's held-out Brier and AUC, the winner's row first. */
+    odds_specs: EvidenceRow[];
+    /** The winning odds model's fitted weights, one row per feature. */
+    odds_features: EvidenceRow[];
   };
   model: {
     kept: string[];
@@ -68,6 +72,11 @@ export interface RadarDocument {
     auc_band_only: number;
     auc_category_only: number;
     blend: string;
+    /** The odds family that won the run-off ('logistic' or 'blend'), its ridge, and its fitted shape. */
+    odds_kind: string;
+    odds_ridge: number | null;
+    odds_intercept: number | null;
+    odds_categories_total: number;
     family: string;
     peer_set: string;
     growth_weight: number;
@@ -131,7 +140,7 @@ export function buildDocument(
       id: 'coverage',
       label: 'watchlist ranked',
       value: `${accounting.watchlist_ranked}/${accounting.watchlist_total}`,
-      note: 'every protocol the house named is on the board; none is dropped for scoring badly',
+      note: 'every protocol the house named is on the board, and the board ranks every pre-token protocol the rule allows; all ' + accounting.total + ' protocols accounted',
     },
     {
       id: 'miss',
@@ -238,6 +247,24 @@ export function buildDocument(
     },
   ];
 
+  const oddsSpecs: EvidenceRow[] = odds.candidates.map((c) => ({
+    a: c.label,
+    b: c.brier.toFixed(4),
+    c: c.auc.toFixed(4),
+    d: 'leave-one-out Brier · AUC',
+    flag: c.brier <= odds.brier + 1e-9 && c.auc >= odds.auc - 1e-9 ? 'kept: runs the board' : 'not kept',
+  }));
+
+  const oddsFeatures: EvidenceRow[] = odds.logistic
+    ? odds.logistic.features.map((f) => ({
+        a: f.label,
+        b: f.beta >= 0 ? `+${f.beta}` : `${f.beta}`,
+        c: f.source,
+        d: 'weight on the odds',
+        flag: Math.abs(f.beta) >= 1 ? 'strong' : 'supporting',
+      }))
+    : [];
+
   const specs: EvidenceRow[] = comps.specs.map((s) => ({
     a: `${s.family === 'huber' ? 'Huber' : 'least squares'} · ${s.peers}`,
     b: `${s.n} peers`,
@@ -261,12 +288,12 @@ export function buildDocument(
       watchlist: snapshot.watchlist.length,
       board: board.length,
       early,
-      model_version: 'launch-radar-huber-1',
+      model_version: 'launch-radar-v3',
       built_for: 'make.fun token-radar-01: what a pre-token protocol is worth if its record stays as it is, and what to do about it',
     },
     kpis,
     accounting,
-    evidence: { terms, walk: walkRows, bands, categories, calibration, baselines, specs },
+    evidence: { terms, walk: walkRows, bands, categories, calibration, baselines, specs, odds_specs: oddsSpecs, odds_features: oddsFeatures },
     model: {
       kept: comps.kept.map((t) => t.label),
       intercept_multiplier: round(Math.exp(comps.intercept), 4),
@@ -282,6 +309,10 @@ export function buildDocument(
       auc_band_only: odds.auc_band_only,
       auc_category_only: odds.auc_category_only,
       blend: odds.blend,
+      odds_kind: odds.kind,
+      odds_ridge: odds.logistic === null ? null : odds.logistic.ridge,
+      odds_intercept: odds.logistic === null ? null : odds.logistic.intercept,
+      odds_categories_total: odds.logistic === null ? 0 : odds.logistic.categories_total,
       family: comps.family,
       peer_set: comps.peer_set,
       bootstrap_rounds: 200,
