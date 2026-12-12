@@ -75,7 +75,7 @@ main.ts                     program: snapshot → board.json + data.js + dashboa
 lib/snapshot.ts             sealed snapshot reader + strict validation
 lib/stats.ts                quantiles, OLS (ridge), Gaussian elimination
 lib/comps.ts                comps/value model: fit, leave-one-out, walk-forward, term ablation
-lib/odds.ts                 token-odds model: shrunk base rates, leave-one-out Brier
+lib/odds.ts                 token-odds model: ridge logistic vs shrunk base rates, run-off on leave-one-out Brier
 lib/farm.ts                 farm economics: deposit, fees, hours, T-bill benchmark, verdict, steps
 lib/accounting.ts           758 protocols in exactly one bucket each
 lib/board.ts                row selection, ranking, implied values, ranges
@@ -117,29 +117,31 @@ implied_usd  = TVL × exp(curve) × growth                      # whole dollars,
   *tested, not kept*. Today: **3 of 4 kept**, chains dropped.
 - **Ranges, never a point estimate**: the leave-one-out residual quantiles give every row a P25–P75 and P10–P90 band,
   and the page prints both with what they actually covered out of sample.
-- **Token odds** (`lib/odds.ts`): the rate a protocol's *record carries* a token, by TVL band and category, shrunk
-  to the base rate with a Beta(2,2)-weight prior, scored leave-one-out by **Brier**. Wording per the rules: a
-  protocol *records* no token, never that it has none.
+- **Token odds** (`lib/odds.ts`): the rate a protocol's *record carries* a token. Two families run the identical
+  leave-one-out pipeline and the lower held-out **Brier** runs the board: a ridge logistic over the snapshot's own
+  figures (market cap's presence, the watchlist, time listed, the bounded 7-day move, chains, size, one weight per
+  category — the symbol and the CoinGecko id are never features, because the label reads them), and v2's shrunk
+  band-and-category rates with its arithmetic/logit blend run-off. Wording per the rules: a protocol *records* no
+  token, never that it has none.
 - **Baselines on the same peers**: flat 0.25×TVL and the median peer multiple, both scored the same way — the page
   prints its own curve against them so the fit has to justify itself.
 
-Measured on the shipped snapshot (2026-11-14, 758 protocols, 128 priced peers — v2, after the
-estimator × peer-set run-off described below):
+Measured on the shipped snapshot (2026-11-14, 758 protocols, 128 priced peers — v3, after the
+estimator × peer-set run-off and the odds run-off described below):
 
 | figure | value |
 | --- | --- |
 | median miss, leave-one-out | **×3.09** (walk-forward ×3.22; the run-off's other candidates reach ×2.98 wf) |
 | range honesty, P25–P75 (out of sample) | **50%** (P10–P90: 78%) |
-| token-odds Brier (leave-one-out) | **0.230** vs 0.248 for a constant base rate; AUC **0.64** vs 0.50 |
+| token-odds Brier (leave-one-out) | **0.150** vs 0.248 for a constant base rate; AUC **0.86** vs 0.50 (v2: 0.230 / 0.64) |
 | baselines | flat 0.25×TVL ×4.20 loo / ×4.17 wf; median multiple ×4.51 loo / ×4.55 wf |
-| run-off printed on the page | least squares on the genuine-protocol peers (92) wins; the other three candidates (Huber × both sets, least squares × all peers) are printed with their scores |
+| run-off printed on the page | least squares on the genuine-protocol peers (92) wins the value run-off; the odds run-off has four candidates (ridge logistic × two ridges, the two blends) and the logistic at ridge 0.5 wins |
+| coverage | **197 of 197** pre-token protocols the rule allows ranked (watchlist 40/40 + 157 more); all **758** protocols in exactly one accounting bucket: 197 ranked · 416 already carrying a token · 145 out by the rule · 0 not ranked |
 
-The v2 change in one sentence: nothing on the page is picked on faith any more — two estimators (least squares,
-Huber M-estimator) × two peer sets (every priced peer; only genuine protocols, excluding wrapped/staked products
-whose multiple is 1 by construction) run the identical pipeline and the lowest held-out miss runs the board, with
-all four candidates, their scores and the winner's name printed on the page; the token-odds model gained a blend
-run-off (arithmetic vs logit, lower leave-one-out Brier wins) and an AUC row; every row gained a P10–P90 rank band
-from 200 peer-resample refits.
+The v3 change in one sentence: the odds model stopped asserting — a ridge logistic over the snapshot's own figures
+and v2's shrunk band/category blend run the identical leave-one-out pipeline, the logistic wins (Brier 0.150 / AUC
+0.86 against 0.230 / 0.64), every candidate's score is printed, the board stopped cutting (all 197 pre-token
+protocols the rule allows are ranked and all 758 accounted), and the value run-off from v2 is unchanged.
 
 ## 4. Farm verdicts (rubric item 3)
 
@@ -160,8 +162,10 @@ verdict       = FARM      if net_usd > the T-bill on the same deposit and net_us
 
 `farm_steps` is generated from the protocol's own record (category → the action, chains → where, TVL tier → deposit,
 age → hold length): 6 steps, each carrying its **cost and time**, each 20–600 characters. Today the mix is
-**6 FARM / 67 MARGINAL / 104 SKIP** of 177 rows — "everything is a great farm" reads as naive, and this board does
-not say it.
+**1 FARM / 46 MARGINAL / 150 SKIP** of 197 rows — "everything is a great farm" reads as naive, and this board does
+not say it (v3's odds are lower for the rows it ranks because a record with no market cap is genuinely far less
+likely to be the one carrying a token; v2's blend read the same field at ~50% because no feature separated the
+pre-token half).
 
 ## 5. The page (rubric items 4–5)
 

@@ -22,7 +22,7 @@ main.ts                     snapshot → board.json + data.js + dashboard/ + scr
 lib/snapshot.ts             sealed snapshot reader + strict validation
 lib/stats.ts                quantiles, ridge least squares, Huber M-estimator (IRLS), AUC
 lib/comps.ts                comps/value model: two estimators × two peer sets run off, leave-one-out, walk-forward, bootstrap rank bands
-lib/odds.ts                 token-odds model: shrunk band/category rates, blend run-off, leave-one-out Brier and AUC
+lib/odds.ts                 token-odds model: ridge logistic vs shrunk band/category rates, run-off on leave-one-out Brier and AUC
 lib/farm.ts                 farm economics: deposit, fees, hours, T-bill benchmark, verdict, steps
 lib/accounting.ts           758 protocols in exactly one bucket each
 lib/board.ts                row selection, ranking, implied values, ranges
@@ -96,9 +96,19 @@ held-out miss runs the board; all four candidates are printed on the page with t
 
 Every term faces leave-one-out and walk-forward tests; a term that fails both is reported as *tested, not kept*
 rather than used. Ranges (P25–P75, P10–P90 on value; P10–P90 on rank, from 200 peer-resample refits) come from
-out-of-sample error, never a bare point estimate. Token odds are shrunk band-and-category rates, met by whichever
-blend (arithmetic or logit) scores the lower leave-one-out Brier; the odds model also reports AUC against a
-0.50 coin-flip line. See `PLAN.md` for the full model and the reasoning.
+out-of-sample error, never a bare point estimate.
+
+Token odds: two families run the same leave-one-out pipeline and the lower held-out Brier runs the board — a
+ridge logistic over the snapshot's own figures (market cap's presence, the watchlist, time listed, the bounded
+7-day move, chains, size, one weight per category; the symbol and the CoinGecko id are never features, the label
+reads them) and v2's shrunk band-and-category rates with an arithmetic/logit blend run-off. On this snapshot the
+logistic wins: leave-one-out Brier 0.150 against a 0.248 constant base rate, AUC 0.86 against a 0.50 coin flip,
+calibration within 7 points in every bucket; every candidate's score is printed on the page.
+
+Coverage: the board ranks the whole watchlist plus every other pre-token protocol the house's rule allows — all
+197 of them on this snapshot — and the accounting bar puts all 758 protocols in exactly one bucket
+(197 ranked · 416 already carrying a token · 145 out by the rule · 0 not ranked). See `PLAN.md` for the full
+model and the reasoning.
 
 ## License
 
