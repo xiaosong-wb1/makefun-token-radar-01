@@ -122,6 +122,7 @@
       [R.model.peers + ' peers', (R.model.family === 'huber' ? 'Huber' : 'least squares') + ' fit · genuine protocols only', false],
       ['200 resamples', 'rank bands, P10–P90 on every row', false],
       [R.meta.watchlist + ' of ' + R.meta.watchlist, 'watchlist protocols ranked', false],
+      [R.meta.board + ' ranked · ' + R.accounting.total + ' accounted', 'every pre-token protocol the rule allows; all ' + R.meta.protocols + ' protocols in one bar', false],
     ];
     chips.forEach(function (chip) {
       var node = el('div', 'chip' + (chip[2] ? ' hero' : ''));
@@ -281,12 +282,22 @@
     bands.appendChild(evidenceTable(R.evidence.bands, COLUMNS));
     wrap.appendChild(bands);
 
+    var oddsKind = R.model.odds_kind === 'logistic'
+      ? 'ridge logistic (ridge ' + R.model.odds_ridge + '), every candidate scored leave-one-out'
+      : R.model.blend + ' blend of the shrunk band and category rates';
     var cal = el('div', 'panel');
     var cHead = el('h2', null, 'Token odds, calibrated');
     cHead.appendChild(
-      el('span', null, 'leave-one-out over all ' + R.meta.protocols + ' · Brier ' + R.model.brier.toFixed(3) + ' vs floor ' + R.model.brier_floor.toFixed(3) + ' · AUC ' + Number(R.model.auc).toFixed(2) + ' · ' + R.model.blend + ' blend'),
+      el('span', null, 'leave-one-out over all ' + R.meta.protocols + ' · Brier ' + R.model.brier.toFixed(3) + ' vs floor ' + R.model.brier_floor.toFixed(3) + ' · AUC ' + Number(R.model.auc).toFixed(2) + ' · ' + oddsKind),
     );
     cal.appendChild(cHead);
+    cal.appendChild(evidenceTable(R.evidence.odds_specs, COLUMNS));
+    if (R.evidence.odds_features.length > 0) {
+      var fHead = el('h3', null, 'The fitted weights');
+      fHead.appendChild(el('span', null, 'the symbol and the CoinGecko id are never a feature: the label reads them, so the fit must not'));
+      cal.appendChild(fHead);
+      cal.appendChild(evidenceTable(R.evidence.odds_features, COLUMNS));
+    }
     cal.appendChild(evidenceTable(R.evidence.calibration, COLUMNS));
     wrap.appendChild(cal);
 
